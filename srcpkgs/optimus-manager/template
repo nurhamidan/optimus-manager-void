@@ -1,0 +1,100 @@
+# Template file for 'optimus-manager'
+pkgname=optimus-manager
+version=0
+revision=10
+
+make_dirs="/var/log/optimus-manager 0755 root root"
+
+_commit="75b82c5d68aac91204588eeb30af8dad91a339aa"
+wrksrc="optimus-manager-${_commit}"
+
+build_style=python3-module
+hostmakedepends="python3-setuptools"
+
+depends="
+ bash
+ glxinfo
+ kmod
+ nvidia
+ pciutils
+ procps-ng
+ python3
+ python3-dbus
+ runit
+ runit-void
+ which
+ xhost
+ xorg-server
+ xrandr
+"
+
+conf_files="
+ /etc/optimus-manager/nvidia-enable.sh
+ /etc/optimus-manager/nvidia-disable.sh
+ /etc/optimus-manager/optimus-manager.conf
+ /etc/optimus-manager/xorg/integrated-mode/integrated-gpu.conf
+ /etc/optimus-manager/xorg/nvidia-mode/integrated-gpu.conf
+ /etc/optimus-manager/xorg/nvidia-mode/nvidia-gpu.conf
+ /etc/optimus-manager/xorg/hybrid-mode/integrated-gpu.conf
+ /etc/optimus-manager/xorg/hybrid-mode/nvidia-gpu.conf
+ /etc/optimus-manager/xsetup-integrated.sh
+ /etc/optimus-manager/xsetup-nvidia.sh
+ /etc/optimus-manager/xsetup-hybrid.sh
+"
+
+short_desc="GPU switching manager for NVIDIA Optimus laptops"
+maintainer="Local build <local@localhost>"
+license="MIT"
+homepage="https://github.com/Askannz/optimus-manager"
+
+distfiles="https://github.com/Askannz/optimus-manager/archive/${_commit}.tar.gz"
+checksum=d5d18ac0909d97e78f53cc4d50942cc9a211eadee5bf3bd2481f836c59f0847e
+
+do_install() {
+    python3 setup.py install \
+        --prefix=/usr \
+        --root="${DESTDIR}" \
+        --optimize=1
+
+    # Default configuration
+    vinstall "${FILESDIR}/usr/share/optimus-manager/optimus-manager.conf" \
+        644 usr/share/optimus-manager
+
+    # Optimus Manager configuration
+    vmkdir etc/optimus-manager
+    vcopy "${FILESDIR}/etc/optimus-manager/config/." \
+        etc/optimus-manager
+
+    # Make configuration scripts executable
+    find "${DESTDIR}/etc/optimus-manager" \
+        -type f \( -name '*.sh' -o -name '*.py' \) \
+        -exec chmod 755 {} +
+
+    # Login manager integration
+    vinstall "${FILESDIR}/etc/optimus-manager/login_managers/lightdm/20-optimus-manager.conf" \
+        644 etc/lightdm/lightdm.conf.d
+
+    vinstall "${FILESDIR}/etc/optimus-manager/login_managers/sddm/20-optimus-manager.conf" \
+        644 etc/sddm.conf.d
+
+    # Profile configuration
+    vinstall "${FILESDIR}/etc/profile.d/optimus-manager.sh" \
+        644 etc/profile.d
+
+    # NVIDIA modprobe configuration
+    vinstall "${FILESDIR}/usr/lib/modprobe.d/optimus-manager.conf" \
+        644 usr/lib/modprobe.d
+
+    # Manual page
+    vman optimus-manager.1
+
+    # Zsh completion
+    vcompletion completion/zsh/_optimus-manager zsh optimus-manager
+
+    # License
+    vlicense LICENSE
+}
+
+post_install() {
+    vsv optimus-manager
+}

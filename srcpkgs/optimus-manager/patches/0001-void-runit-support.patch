@@ -1,0 +1,118 @@
+diff --git a/optimus_manager/checks.py b/optimus_manager/checks.py
+index e1380b9..e7d69d9 100644
+--- a/optimus_manager/checks.py
++++ b/optimus_manager/checks.py
+@@ -1,9 +1,12 @@
+ import dbus
+ import os
+ import re
++import socket
++import stat
+ import subprocess
+ from ctypes import byref, c_int, c_uint, c_void_p, CDLL, POINTER, Structure
+ from pathlib import Path
++from . import envs
+ from .log_utils import get_logger
+ 
+ 
+@@ -125,13 +128,26 @@ def is_module_loaded(module_name):
+ 
+ 
+ def get_current_display_manager():
+-    if not os.path.isfile("/etc/systemd/system/display-manager.service"):
+-        raise CheckError("Missing: display-manager.service")
++    systemd_path = "/etc/systemd/system/display-manager.service"
+ 
+-    dm_service_path = os.path.realpath("/etc/systemd/system/display-manager.service")
+-    dm_service_filename = os.path.split(dm_service_path)[-1]
+-    dm_name = os.path.splitext(dm_service_filename)[0]
+-    return dm_name
++    if os.path.isfile(systemd_path):
++        dm_service_path = os.path.realpath(systemd_path)
++        dm_service_filename = os.path.basename(dm_service_path)
++        return os.path.splitext(dm_service_filename)[0]
++
++    runit_services = [
++        "lightdm",
++        "sddm",
++        "gdm"
++    ]
++
++    for service_name in runit_services:
++        service_path = f"/var/service/{service_name}"
++
++        if os.path.exists(service_path):
++            return service_name
++
++    raise CheckError("Unable to detect display manager")
+ 
+ 
+ def using_patched_GDM():
+@@ -164,7 +180,12 @@ def is_xorg_amdgpu_module_available():
+ 
+ 
+ def is_login_manager_active():
+-    return _is_service_active("display-manager")
++    try:
++        dm_name = get_current_display_manager()
++    except CheckError:
++        return False
++
++    return _is_service_active(dm_name)
+ 
+ 
+ def is_daemon_active():
+@@ -251,8 +272,52 @@ def _is_service_active_s6(service_name):
+     return True
+ 
+ 
++def _is_optimus_manager_socket_active():
++    try:
++        socket_info = os.stat(envs.SOCKET_PATH)
++    except OSError:
++        return False
++
++    if not stat.S_ISSOCK(socket_info.st_mode):
++        return False
++
++    try:
++        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client_socket:
++            client_socket.connect(envs.SOCKET_PATH)
++
++    except OSError:
++        return False
++
++    return True
++
++
+ def _is_service_active_sv(service_name):
+-    if subprocess.run(f"sv status %s | grep 'up: '" % service_name, shell=True).returncode == 0:
++    service_path = f"/var/service/{service_name}"
++
++    if not os.path.exists(service_path):
++        return False
++
++    # Optimus Manager uses its Unix socket to detect daemon availability.
++    # This avoids requiring access to runit's protected supervise directory.
++    if service_name == "optimus-manager":
++        return _is_optimus_manager_socket_active()
++
++    result = subprocess.run(
++        ["sv", "status", service_path],
++        capture_output=True,
++        text=True
++    )
++
++    if result.returncode == 0:
+         return True
+ 
++    service_error = f"{result.stdout}\n{result.stderr}".lower()
++
++    if "access denied" in service_error:
++        logger = get_logger()
++        logger.warning(
++            "Unable to check runit service status: Permission denied: %s",
++            service_name
++        )
++
+     return False

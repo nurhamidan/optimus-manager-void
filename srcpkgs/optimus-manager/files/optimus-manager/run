@@ -1,0 +1,7 @@
+#!/bin/sh
+exec 2>&1
+
+/usr/bin/python3 -u -m optimus_manager.hooks.pre_daemon_start || exit 1
+/usr/bin/python3 -u -m optimus_manager.hooks.pre_xorg_start || exit 1
+
+exec /usr/bin/python3 -u -m optimus_manager.daemon

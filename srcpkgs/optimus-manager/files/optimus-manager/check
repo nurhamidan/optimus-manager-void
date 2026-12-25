@@ -1,0 +1,24 @@
+#!/bin/sh
+
+exec /usr/bin/python3 - <<'PY'
+import os
+import socket
+import stat
+import sys
+
+path = "/tmp/optimus-manager"
+
+try:
+    socket_info = os.stat(path)
+
+    if not stat.S_ISSOCK(socket_info.st_mode):
+        sys.exit(1)
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+        client.connect(path)
+
+except OSError:
+    sys.exit(1)
+
+sys.exit(0)
+PY

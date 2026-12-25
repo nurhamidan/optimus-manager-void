@@ -1,0 +1,443 @@
+diff --git a/optimus_manager/kernel.py b/optimus_manager/kernel.py
+index 3b5ab30..9218d30 100644
+--- a/optimus_manager/kernel.py
++++ b/optimus_manager/kernel.py
+@@ -79,8 +79,18 @@ def _nvidia_up(config, hybrid):
+     nvidia_power_up(config, available_modules)
+ 
+     if not pci.is_nvidia_visible():
+-        logger.info("Nvidia card not visible in PCI bus: Rescanning...")
+-        _try_rescan_pci()
++        logger.info(
++            "Nvidia card not visible in PCI bus: "
++            "Attempting PCI bridge recovery..."
++        )
++
++        try:
++            pci.restore_nvidia_after_remove()
++
++        except pci.PCIError as error:
++            raise KernelSetupError(
++                f"Unable to restore Nvidia PCI device: {error}"
++            ) from error
+ 
+     if config["optimus"]["pci_reset"] != "no":
+         _try_pci_reset(config, available_modules)
+@@ -95,39 +105,101 @@ def _nvidia_up(config, hybrid):
+ 
+     _load_nvidia_modules(config, available_modules)
+ 
++    try:
++        pci.finish_nvidia_pci_restore()
++
++    except pci.PCIError as error:
++        raise KernelSetupError(
++            f"Unable to restore PCI bridge power policy: {error}"
++        ) from error
++
+ 
+ def _nvidia_down(config):
+     logger = get_logger()
+     available_modules = get_available_modules()
+     logger.info("Available modules: %s", str(available_modules))
+-    _unload_nvidia_modules(available_modules)
+-    nvidia_power_down(config, available_modules)
++
+     switching_mode = config["optimus"]["switching"]
++    pci_remove_enabled = config["optimus"]["pci_remove"] == "yes"
++    pci_remove_ignored = switching_mode in ("nouveau", "bbswitch")
++    should_remove_pci = pci_remove_enabled and not pci_remove_ignored
++    prepared_pci_remove = False
++
++    # Save bridge recovery information before unloading NVIDIA modules
++    # or changing the GPU power state.
++    if pci_remove_ignored:
++        logger.warning(
++            "Option ignored: pci_remove: due to switching_mode=%s",
++            switching_mode
++        )
++
++    elif should_remove_pci:
++        try:
++            if pci.is_nvidia_visible():
++                pci.prepare_nvidia_remove()
++                prepared_pci_remove = True
+ 
+-    if switching_mode == "nouveau":
+-        _try_load_nouveau(config, available_modules)
++            else:
++                logger.warning(
++                    "Skipping Nvidia PCI removal: GPU is not visible; "
++                    "no new bridge recovery state can be saved"
++                )
+ 
+-    if config["optimus"]["pci_remove"] == "yes":
+-        if switching_mode == "nouveau" or switching_mode == "bbswitch":
+-            logger.warning("Option ignored: pci_remove: due to switching_mode=%s", switching_mode)
++        except pci.PCIError as error:
++            raise KernelSetupError(
++                f"Unable to prepare Nvidia PCI removal: {error}"
++            ) from error
+ 
+-        else:
++    try:
++        _unload_nvidia_modules(available_modules)
++        nvidia_power_down(config, available_modules)
++
++        if switching_mode == "nouveau":
++            _try_load_nouveau(config, available_modules)
++
++        if prepared_pci_remove:
+             logger.info("Removing Nvidia from PCI bus")
+             _try_remove_pci()
+ 
++    except Exception:
++        # If teardown failed but the GPU is still enumerated, restore the
++        # saved bridge policy and discard the now-unneeded recovery state.
++        # Keep the state when the GPU is absent so a later power-up can recover.
++        if prepared_pci_remove:
++            try:
++                if pci.is_nvidia_visible():
++                    pci.finish_nvidia_pci_restore()
++                    logger.info(
++                        "Rolled back PCI bridge recovery state "
++                        "because Nvidia is still visible"
++                    )
++
++            except pci.PCIError as restore_error:
++                raise KernelSetupError(
++                    "Nvidia teardown failed and PCI bridge rollback "
++                    f"also failed: {restore_error}"
++                ) from restore_error
++
++        raise
++
+     power_control = (
+-        config["optimus"]["pci_power_control"] == "yes" or \
++        config["optimus"]["pci_power_control"] == "yes" or
+         config["nvidia"]["dynamic_power_management"] != "no"
+     )
+ 
+     if power_control:
+-        switching_mode = config["optimus"]["switching"]
+-
+-        if switching_mode == "bbswitch" or switching_mode == "acpi_call":
+-            logger.warning("Option ignored: pci_power_control: due to switching_mode=%s", switching_mode)
+-
+-        elif config["optimus"]["pci_remove"] == "yes":
+-            logger.warning("Option ignored: pci_power_control: due to pci_remove=enabled")
++        if switching_mode in ("bbswitch", "acpi_call"):
++            logger.warning(
++                "Option ignored: pci_power_control: "
++                "due to switching_mode=%s",
++                switching_mode
++            )
++
++        elif pci_remove_enabled:
++            logger.warning(
++                "Option ignored: pci_power_control: "
++                "due to pci_remove=enabled"
++            )
+ 
+         else:
+             _try_set_pci_power_state("auto")
+@@ -340,7 +412,12 @@ def _try_remove_pci():
+ 
+     except pci.PCIError as error:
+         logger.error(
+-            "Unable to remove Nvidia from PCI bus: %s", str(error))
++            "Unable to remove Nvidia from PCI bus: %s",
++            str(error)
++        )
++        raise KernelSetupError(
++            f"Unable to remove Nvidia from PCI bus: {error}"
++        ) from error
+ 
+ 
+ def _try_rescan_pci():
+diff --git a/optimus_manager/pci.py b/optimus_manager/pci.py
+index 547ab32..1a96136 100644
+--- a/optimus_manager/pci.py
++++ b/optimus_manager/pci.py
+@@ -1,7 +1,11 @@
++import json
+ import os
+ import re
+ import subprocess
++import tempfile
++import time
+ from pathlib import Path
++from . import envs
+ from .log_utils import get_logger
+ 
+ VENDOR_IDS = {
+@@ -18,6 +22,269 @@ class PCIError(Exception):
+     pass
+ 
+ 
++PCI_BRIDGE_STATE_PATH = (
++    Path(envs.PERSISTENT_VARS_FOLDER_PATH) / "pci_bridge_state.json"
++)
++
++
++def _load_pci_bridge_state():
++    try:
++        with open(PCI_BRIDGE_STATE_PATH, "r", encoding="utf-8") as state_file:
++            state = json.load(state_file)
++
++    except FileNotFoundError:
++        return None
++
++    except (OSError, json.JSONDecodeError) as error:
++        raise PCIError(
++            f"Unable to read saved PCI bridge state: {error}"
++        ) from error
++
++    if not isinstance(state, dict):
++        raise PCIError("Invalid saved PCI bridge state")
++
++    bridge_id = state.get("bridge_id")
++    downstream_bus = state.get("downstream_bus")
++    power_control = state.get("power_control")
++
++    if not isinstance(bridge_id, str) or not re.fullmatch(
++        r"[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", bridge_id
++    ):
++        raise PCIError("Invalid PCI bridge ID in saved state")
++
++    if not isinstance(downstream_bus, str) or not re.fullmatch(
++        r"0000:[0-9a-f]{2}", downstream_bus
++    ):
++        raise PCIError("Invalid downstream PCI bus in saved state")
++
++    if power_control not in ("auto", "on"):
++        raise PCIError("Invalid PCI bridge power policy in saved state")
++
++    return state
++
++
++def prepare_nvidia_remove():
++    logger = get_logger()
++
++    if PCI_BRIDGE_STATE_PATH.exists():
++        raise PCIError(
++            "A previous PCI bridge recovery state still exists; "
++            "refusing to overwrite it"
++        )
++
++    bus_ids = get_gpus_bus_ids(notation_fix=False)
++
++    if "nvidia" not in bus_ids:
++        raise PCIError("Nvidia isn't in the PCI bus")
++
++    nvidia_id = bus_ids["nvidia"]
++    bridges = _get_connected_pci_bridges(nvidia_id)
++
++    if len(bridges) != 1:
++        raise PCIError(
++            "Unable to prepare Nvidia removal: expected exactly one "
++            f"connected PCI bridge, found {len(bridges)}"
++        )
++
++    bridge_id = bridges[0]
++    bridge_path = Path("/sys/bus/pci/devices") / f"0000:{bridge_id}"
++    downstream_bus = f"0000:{nvidia_id.split(':')[0]}"
++    bus_path = bridge_path / "pci_bus" / downstream_bus
++    power_control_path = bridge_path / "power" / "control"
++
++    if not bridge_path.is_dir():
++        raise PCIError(f"PCI bridge does not exist: {bridge_path}")
++
++    if not bus_path.is_dir() or not (bus_path / "rescan").exists():
++        raise PCIError(
++            f"Unable to find downstream PCI bus rescan path: {bus_path}"
++        )
++
++    original_power_control = _read_pci_path(power_control_path).strip()
++
++    if original_power_control not in ("auto", "on"):
++        raise PCIError(
++            "Unexpected PCI bridge power policy: "
++            f"{original_power_control!r}"
++        )
++
++    state = {
++        "bridge_id": bridge_id,
++        "downstream_bus": downstream_bus,
++        "power_control": original_power_control
++    }
++
++    temporary_path = None
++
++    try:
++        PCI_BRIDGE_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
++
++        with tempfile.NamedTemporaryFile(
++            mode="w",
++            encoding="utf-8",
++            dir=str(PCI_BRIDGE_STATE_PATH.parent),
++            prefix=".pci_bridge_state.",
++            delete=False
++        ) as state_file:
++            temporary_path = Path(state_file.name)
++            json.dump(state, state_file)
++            state_file.write("\n")
++            state_file.flush()
++            os.fsync(state_file.fileno())
++
++        os.chmod(temporary_path, 0o600)
++        os.replace(temporary_path, PCI_BRIDGE_STATE_PATH)
++
++    except OSError as error:
++        if temporary_path is not None:
++            try:
++                temporary_path.unlink(missing_ok=True)
++            except OSError:
++                pass
++
++        raise PCIError(
++            f"Unable to save PCI bridge recovery state: {error}"
++        ) from error
++
++    logger.info(
++        "Saved PCI bridge recovery state: bridge=%s bus=%s power_control=%s",
++        bridge_id,
++        downstream_bus,
++        original_power_control
++    )
++
++
++def restore_nvidia_after_remove():
++    logger = get_logger()
++    state = _load_pci_bridge_state()
++
++    if state is None:
++        logger.warning(
++            "No saved PCI bridge state: falling back to global PCI rescan"
++        )
++        rescan()
++
++    else:
++        bridge_path = (
++            Path("/sys/bus/pci/devices") / f"0000:{state['bridge_id']}"
++        )
++        bus_path = bridge_path / "pci_bus" / state["downstream_bus"]
++        power_control_path = bridge_path / "power" / "control"
++        rescan_path = bus_path / "rescan"
++
++        if not bridge_path.is_dir():
++            raise PCIError(
++                f"Saved PCI bridge is no longer available: {bridge_path}"
++            )
++
++        if not bus_path.is_dir() or not rescan_path.exists():
++            raise PCIError(
++                f"Saved downstream PCI bus is unavailable: {bus_path}"
++            )
++
++        logger.info(
++            "Waking PCI bridge %s before downstream rescan",
++            state["bridge_id"]
++        )
++
++        _write_to_pci_path(power_control_path, "on")
++
++        runtime_status_path = bridge_path / "power" / "runtime_status"
++
++        if runtime_status_path.exists():
++            deadline = time.monotonic() + 3
++            runtime_status = ""
++
++            while time.monotonic() < deadline:
++                runtime_status = _read_pci_path(
++                    runtime_status_path
++                ).strip()
++
++                if runtime_status in ("active", "unsupported"):
++                    break
++
++                time.sleep(0.05)
++
++            else:
++                raise PCIError(
++                    f"PCI bridge {state['bridge_id']} did not become "
++                    f"active (runtime_status={runtime_status!r})"
++                )
++
++        # Allow PCIe link and endpoint power sequencing to settle
++        # after the parent bridge has resumed from D3cold.
++        time.sleep(2)
++
++    # D3cold recovery can take substantially longer than a normal
++    # runtime resume. Retry periodically, but impose a finite timeout.
++    deadline = time.monotonic() + 120
++    attempt = 0
++
++    while time.monotonic() < deadline:
++        if is_nvidia_visible():
++            logger.info("Nvidia card is visible in the PCI bus")
++            return
++
++        attempt += 1
++
++        if state is None:
++            logger.info(
++                "Retrying global PCI rescan (attempt %s)", attempt
++            )
++            rescan()
++
++        else:
++            logger.info(
++                "Retrying downstream PCI rescan (attempt %s)", attempt
++            )
++            _write_to_pci_path(rescan_path, "1")
++
++        time.sleep(5)
++
++    if is_nvidia_visible():
++        logger.info("Nvidia card is visible in the PCI bus")
++        return
++
++    raise PCIError(
++        "Nvidia card is still not visible after PCI bridge recovery"
++    )
++
++
++def finish_nvidia_pci_restore():
++    logger = get_logger()
++    state = _load_pci_bridge_state()
++
++    if state is None:
++        return
++
++    bridge_path = (
++        Path("/sys/bus/pci/devices") / f"0000:{state['bridge_id']}"
++    )
++    power_control_path = bridge_path / "power" / "control"
++
++    if not bridge_path.is_dir():
++        raise PCIError(
++            f"Cannot restore PCI bridge power policy: {bridge_path} "
++            "is unavailable"
++        )
++
++    _write_to_pci_path(power_control_path, state["power_control"])
++
++    try:
++        PCI_BRIDGE_STATE_PATH.unlink()
++
++    except OSError as error:
++        raise PCIError(
++            f"Unable to remove PCI bridge recovery state: {error}"
++        ) from error
++
++    logger.info(
++        "Restored PCI bridge %s power/control to %s",
++        state["bridge_id"],
++        state["power_control"]
++    )
++
++
+ def set_power_state(mode):
+     _write_to_nvidia_path("power/control", mode)
+ 

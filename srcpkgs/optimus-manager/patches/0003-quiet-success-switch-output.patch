@@ -1,0 +1,41 @@
+diff --git a/optimus_manager/client/__init__.py b/optimus_manager/client/__init__.py
+index 9cba4c7..d84d6b0 100644
+--- a/optimus_manager/client/__init__.py
++++ b/optimus_manager/client/__init__.py
+@@ -102,11 +102,9 @@ def _gpu_switch(config, switch_mode, no_confirm):
+ 
+     else:
+         _send_switch_command(config, switch_mode)
+-        print("The change will apply on next login")
+ 
+ 
+ def _send_switch_command(config, requested_mode):
+-    print("Switching to mode : %s" % requested_mode)
+     command = {"type": "switch", "args": {"mode": requested_mode}}
+     _send_command(command)
+ 
+diff --git a/optimus_manager/log_utils.py b/optimus_manager/log_utils.py
+index 722e10d..fb48049 100644
+--- a/optimus_manager/log_utils.py
++++ b/optimus_manager/log_utils.py
+@@ -13,12 +13,18 @@ def set_logger_config(log_type, log_id):
+         os.makedirs(log_filepath.parent)
+         os.chmod(log_filepath.parent, 0o777)
+ 
++    console_handler = logging.StreamHandler(stream=sys.stderr)
++    console_handler.setLevel(logging.ERROR)
++
++    file_handler = logging.FileHandler(filename=log_filepath)
++    file_handler.setLevel(logging.INFO)
++
+     logging.basicConfig(
+         level=logging.INFO,
+         format="[%(relativeCreated)d] %(levelname)s: %(message)s",
+         handlers=[
+-            logging.StreamHandler(stream=sys.stdout),
+-            logging.FileHandler(filename=log_filepath)
++            console_handler,
++            file_handler
+         ]
+     )
+ 
