@@ -1,0 +1,28 @@
+#!/bin/sh
+# OPTIMUS_MANAGER_GDM_POSTSESSION_WRAPPER
+
+ORIGINAL="/var/lib/optimus-manager/gdm/Default.original"
+HELPER="/usr/libexec/optimus-manager/gdm-post-session"
+
+original_status=0
+switch_status=0
+
+if [ -x "$ORIGINAL" ]; then
+    if "$ORIGINAL" "$@"; then
+        :
+    else
+        original_status=$?
+    fi
+fi
+
+if "$HELPER"; then
+    :
+else
+    switch_status=$?
+fi
+
+if [ "$switch_status" -ne 0 ]; then
+    exit "$switch_status"
+fi
+
+exit "$original_status"

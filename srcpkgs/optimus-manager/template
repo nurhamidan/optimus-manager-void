@@ -1,7 +1,7 @@
 # Template file for 'optimus-manager'
 pkgname=optimus-manager
 version=0
-revision=10
+revision=20
 
 make_dirs="/var/log/optimus-manager 0755 root root"
 
@@ -12,6 +12,7 @@ build_style=python3-module
 hostmakedepends="python3-setuptools"
 
 depends="
+ dbus
  bash
  glxinfo
  kmod
@@ -77,6 +78,62 @@ do_install() {
     vinstall "${FILESDIR}/etc/optimus-manager/login_managers/sddm/20-optimus-manager.conf" \
         644 etc/sddm.conf.d
 
+    # Display manager session launchers
+    vmkdir usr/libexec/optimus-manager
+
+    vinstall "${FILESDIR}/usr/libexec/optimus-manager/lightdm-session-wrapper" \
+        755 usr/libexec/optimus-manager
+
+    vinstall "${FILESDIR}/usr/libexec/optimus-manager/gnome-wayland-session" \
+        755 usr/libexec/optimus-manager
+
+    vinstall "${FILESDIR}/usr/libexec/optimus-manager/gdm-xfce-session" \
+        755 usr/libexec/optimus-manager
+
+    # GDM PostSession integration.
+    vinstall "${FILESDIR}/usr/libexec/optimus-manager/gdm-post-session" \
+        755 usr/libexec/optimus-manager
+
+    vinstall "${FILESDIR}/usr/libexec/optimus-manager/gdm-post-session-wrapper" \
+        755 usr/libexec/optimus-manager
+
+    vinstall "${FILESDIR}/usr/libexec/optimus-manager/gdm-post-session-install" \
+        755 usr/libexec/optimus-manager
+
+    vinstall "${FILESDIR}/usr/libexec/optimus-manager/gdm-post-session-restore" \
+        755 usr/libexec/optimus-manager
+
+    # GDM session allowlist overlay
+    vmkdir usr/share/optimus-manager/gdm/xsessions
+    vmkdir usr/share/optimus-manager/gdm/wayland-sessions
+
+    vinstall "${FILESDIR}/usr/share/optimus-manager/gdm/xsessions/xfce.desktop" \
+        644 usr/share/optimus-manager/gdm/xsessions
+    vinstall "${FILESDIR}/usr/share/optimus-manager/gdm/xsessions/gnome.desktop" \
+        644 usr/share/optimus-manager/gdm/xsessions
+    vinstall "${FILESDIR}/usr/share/optimus-manager/gdm/xsessions/gnome-xorg.desktop" \
+        644 usr/share/optimus-manager/gdm/xsessions
+
+    vinstall "${FILESDIR}/usr/share/optimus-manager/gdm/wayland-sessions/gnome.desktop" \
+        644 usr/share/optimus-manager/gdm/wayland-sessions
+    vinstall "${FILESDIR}/usr/share/optimus-manager/gdm/wayland-sessions/gnome-session.desktop" \
+        644 usr/share/optimus-manager/gdm/wayland-sessions
+    vinstall "${FILESDIR}/usr/share/optimus-manager/gdm/wayland-sessions/gnome-wayland.desktop" \
+        644 usr/share/optimus-manager/gdm/wayland-sessions
+    vinstall "${FILESDIR}/usr/share/optimus-manager/gdm/wayland-sessions/gnome-session-wayland.desktop" \
+        644 usr/share/optimus-manager/gdm/wayland-sessions
+    vinstall "${FILESDIR}/usr/share/optimus-manager/gdm/wayland-sessions/xfce-wayland.desktop" \
+        644 usr/share/optimus-manager/gdm/wayland-sessions
+
+    # LightDM session allowlist
+    vmkdir usr/share/optimus-manager/lightdm/sessions
+    vmkdir usr/share/optimus-manager/lightdm/wayland-sessions
+
+    vinstall "${FILESDIR}/usr/share/optimus-manager/lightdm/sessions/xfce.desktop" \
+        644 usr/share/optimus-manager/lightdm/sessions
+    vinstall "${FILESDIR}/usr/share/optimus-manager/lightdm/wayland-sessions/gnome.desktop" \
+        644 usr/share/optimus-manager/lightdm/wayland-sessions
+
     # Profile configuration
     vinstall "${FILESDIR}/etc/profile.d/optimus-manager.sh" \
         644 etc/profile.d
@@ -97,4 +154,5 @@ do_install() {
 
 post_install() {
     vsv optimus-manager
+    vsv gdm-optimus-manager
 }

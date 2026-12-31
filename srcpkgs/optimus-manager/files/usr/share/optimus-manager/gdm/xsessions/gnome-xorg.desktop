@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Hidden GNOME Xorg session
+Comment=Hidden by Optimus Manager session allowlist
+Exec=/usr/bin/true
+TryExec=/usr/bin/true
+Type=Application
+Hidden=true

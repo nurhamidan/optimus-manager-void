@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+if ! /usr/bin/python3 - <<'PY_STATE'
+import json
+import sys
+
+path = "/var/lib/optimus-manager/tmp/state.json"
+
+try:
+    with open(path, "r") as stream:
+        state = json.load(stream)
+except (OSError, ValueError):
+    sys.exit(1)
+
+if state.get("type") != "done":
+    sys.exit(1)
+
+if state.get("current_mode") != "hybrid":
+    sys.exit(1)
+PY_STATE
+then
+    echo "optimus-manager: GNOME on Wayland requires completed hybrid GPU mode" >&2
+    exit 1
+fi
+
+exec /usr/bin/dbus-run-session -- /usr/bin/gnome-session "$@"

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=XFCE on X11
+Comment=XFCE desktop session using X11
+Exec=/usr/bin/startxfce4
+TryExec=/usr/bin/startxfce4
+Type=Application
+DesktopNames=XFCE

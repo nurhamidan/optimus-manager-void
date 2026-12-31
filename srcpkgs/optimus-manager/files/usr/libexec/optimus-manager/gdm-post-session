@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+
+exec /usr/bin/python3 -u -m optimus_manager.hooks.pre_xorg_start

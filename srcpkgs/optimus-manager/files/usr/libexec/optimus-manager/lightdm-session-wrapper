@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+session_id="${XDG_SESSION_DESKTOP:-${DESKTOP_SESSION:-}}"
+session_type="${XDG_SESSION_TYPE:-}"
+
+case "${session_type}:${session_id}" in
+    wayland:gnome)
+        [ "$#" -eq 1 ] && [ "$1" = "/usr/bin/gnome-session" ] || {
+            echo "optimus-manager: unexpected GNOME session command" >&2
+            exit 1
+        }
+        exec /usr/libexec/optimus-manager/gnome-wayland-session
+        ;;
+
+    x11:xfce)
+        [ "$#" -eq 1 ] && [ "$1" = "/usr/bin/startxfce4" ] || {
+            echo "optimus-manager: unexpected XFCE session command" >&2
+            exit 1
+        }
+        exec /etc/lightdm/Xsession /usr/bin/startxfce4
+        ;;
+
+    *)
+        echo "optimus-manager: unsupported LightDM session: type=${session_type:-unset}, desktop=${session_id:-unset}" >&2
+        exit 1
+        ;;
+esac

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+# Configure the active Xorg session before starting XFCE.
+/usr/bin/python3 -m optimus_manager.hooks.post_gdm_xorg_start
+
+exec /usr/bin/startxfce4 "$@"

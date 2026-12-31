@@ -1,0 +1,75 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(pwd -P)
+[ "$ROOT" = "/" ] && ROOT=""
+
+DEFAULT="$ROOT/etc/gdm/PostSession/Default"
+STATE_DIR="$ROOT/var/lib/optimus-manager/gdm"
+BACKUP="$STATE_DIR/Default.original"
+WRAPPER="$ROOT/usr/libexec/optimus-manager/gdm-post-session-wrapper"
+MARKER="# OPTIMUS_MANAGER_GDM_POSTSESSION_WRAPPER"
+
+backup_tmp=""
+default_tmp=""
+
+cleanup() {
+    [ -z "$backup_tmp" ] || rm -f "$backup_tmp"
+    [ -z "$default_tmp" ] || rm -f "$default_tmp"
+}
+
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# GDM is optional.
+if [ -L "$DEFAULT" ]; then
+    echo "GDM PostSession/Default must not be a symlink." >&2
+    exit 1
+fi
+
+[ -e "$DEFAULT" ] || exit 0
+
+if [ ! -f "$DEFAULT" ]; then
+    echo "GDM PostSession/Default is not a regular file." >&2
+    exit 1
+fi
+
+if [ ! -x "$WRAPPER" ]; then
+    echo "Optimus Manager GDM wrapper is missing." >&2
+    exit 1
+fi
+
+mkdir -p "$STATE_DIR"
+chown root:root "$STATE_DIR"
+chmod 0711 "$STATE_DIR"
+
+# Already installed. Preserve the original backup.
+if grep -Fqx "$MARKER" "$DEFAULT"; then
+    [ -f "$BACKUP" ] || {
+        echo "GDM wrapper exists but original backup is missing." >&2
+        exit 1
+    }
+    exit 0
+fi
+
+# Migration from the temporary wrapper used during testing.
+if grep -Fq 'exec /usr/libexec/optimus-manager/gdm-post-session' \
+    "$DEFAULT"; then
+    [ -f "$BACKUP" ] || {
+        echo "Temporary wrapper found without original backup." >&2
+        exit 1
+    }
+else
+    # Save the current GDM script, including administrator changes.
+    backup_tmp="$BACKUP.tmp.$$"
+    cp -p "$DEFAULT" "$backup_tmp"
+    chown root:root "$backup_tmp"
+    mv -f "$backup_tmp" "$BACKUP"
+    backup_tmp=""
+fi
+
+# Replace atomically.
+default_tmp="$DEFAULT.optimus-manager.$$"
+install -o root -g root -m 0755 "$WRAPPER" "$default_tmp"
+mv -f "$default_tmp" "$DEFAULT"
+default_tmp=""

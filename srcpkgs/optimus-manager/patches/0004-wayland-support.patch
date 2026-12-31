@@ -1,0 +1,229 @@
+diff --git a/optimus_manager/client/client_checks.py b/optimus_manager/client/client_checks.py
+index 96804f2..61115dd 100644
+--- a/optimus_manager/client/client_checks.py
++++ b/optimus_manager/client/client_checks.py
+@@ -4,6 +4,10 @@ from .. import sessions
+ 
+ 
+ def run_switch_checks(config, requested_mode):
++    if sessions.has_wayland_session(ignore_gdm=False):
++        print("Global GPU switching is not supported while a Wayland session is active")
++        sys.exit(1)
++
+     _check_daemon_active()
+     _check_bbswitch_module(config)
+     _check_nvidia_module(requested_mode)
+diff --git a/optimus_manager/client/error_reporting.py b/optimus_manager/client/error_reporting.py
+index fb8113d..ea4bdc0 100644
+--- a/optimus_manager/client/error_reporting.py
++++ b/optimus_manager/client/error_reporting.py
+@@ -25,6 +25,11 @@ def report_errors(state):
+         print("Log at: %s/switch/switch-%s.log" % (envs.LOG_DIR_PATH, state["switch_id"]))
+         return True
+ 
++    elif state["type"] == "pre_wayland_start_failed":
++        print("GPU setup failed: Wayland pre-start hook failed")
++        print("Log at: %s/switch/switch-%s.log" % (envs.LOG_DIR_PATH, state["switch_id"]))
++        return True
++
+     elif state["type"] == "pending_post_xorg_start":
+         print("GPU setup failed: Xorg post-start hook did not run")
+         print("Log at: %s/switch/switch-%s.log" % (envs.LOG_DIR_PATH, state["switch_id"]))
+@@ -35,7 +40,26 @@ def report_errors(state):
+         print("Log at: %s/switch/switch-%s.log" % (envs.LOG_DIR_PATH, state["switch_id"]))
+         return True
+ 
++    elif state["type"] == "pending_post_resume":
++        print("GPU setup failed: post-resume hook did not run")
++        print("Log at: %s/switch/switch-%s.log" % (envs.LOG_DIR_PATH, state["switch_id"]))
++        return True
++
++    elif state["type"] == "pre_suspend_failed":
++        print("GPU setup failed: pre-suspend hook failed")
++        print("Log at: %s/switch/switch-%s.log" % (envs.LOG_DIR_PATH, state["switch_id"]))
++        return True
++
++    elif state["type"] == "post_resume_failed":
++        print("GPU setup failed: post-resume hook failed")
++        print("Log at: %s/switch/switch-%s.log" % (envs.LOG_DIR_PATH, state["switch_id"]))
++        return True
++
+     elif state["type"] == "done":
++        # The Xorg renderer checks do not describe a Wayland compositor.
++        if state.get("session_type") == "wayland":
++            return False
++
+         if check_running_graphical_session():
+             expected_renderer = {
+                 "integrated": "integrated",
+diff --git a/optimus_manager/hooks/post_resume.py b/optimus_manager/hooks/post_resume.py
+index 33567df..e881aac 100644
+--- a/optimus_manager/hooks/post_resume.py
++++ b/optimus_manager/hooks/post_resume.py
+@@ -15,6 +15,7 @@ def main():
+     set_logger_config("switch", switch_id)
+     logger = get_logger()
+     current_mode = prev_state["current_mode"]
++    session_type = prev_state.get("session_type")
+ 
+     try:
+         logger.info("Running post-resume hook")
+@@ -33,6 +34,9 @@ def main():
+             "current_mode": current_mode,
+         }
+ 
++        if session_type is not None:
++            state["session_type"] = session_type
++
+         var.write_state(state)
+ 
+     # pylint: disable=W0703
+@@ -45,6 +49,9 @@ def main():
+             "current_mode": current_mode
+         }
+ 
++        if session_type is not None:
++            state["session_type"] = session_type
++
+         var.write_state(state)
+         sys.exit(1)
+ 
+diff --git a/optimus_manager/hooks/pre_suspend.py b/optimus_manager/hooks/pre_suspend.py
+index e2423d5..14d0f91 100644
+--- a/optimus_manager/hooks/pre_suspend.py
++++ b/optimus_manager/hooks/pre_suspend.py
+@@ -15,6 +15,7 @@ def main():
+     set_logger_config("switch", switch_id)
+     logger = get_logger()
+     current_mode = prev_state["current_mode"]
++    session_type = prev_state.get("session_type")
+ 
+     try:
+         logger.info("Running pre-suspend hook")
+@@ -34,6 +35,9 @@ def main():
+             "current_mode": current_mode
+         }
+ 
++        if session_type is not None:
++            state["session_type"] = session_type
++
+         var.write_state(state)
+ 
+     # pylint: disable=W0703
+@@ -46,6 +50,9 @@ def main():
+             "current_mode": current_mode
+         }
+ 
++        if session_type is not None:
++            state["session_type"] = session_type
++
+         var.write_state(state)
+         sys.exit(1)
+ 
+diff --git a/optimus_manager/hooks/pre_wayland_start.py b/optimus_manager/hooks/pre_wayland_start.py
+new file mode 100644
+index 0000000..46f52aa
+--- /dev/null
++++ b/optimus_manager/hooks/pre_wayland_start.py
+@@ -0,0 +1,71 @@
++import sys
++
++from .. import var
++from ..config import load_config
++from ..kernel import setup_kernel_state
++from ..log_utils import get_logger, set_logger_config
++
++
++def main():
++    prev_state = var.load_state()
++
++    if prev_state is None:
++        return
++
++    if prev_state["type"] == "pending_pre_xorg_start":
++        switch_id = var.make_switch_id()
++        setup_kernel = True
++        requested_mode = prev_state["requested_mode"]
++
++    elif prev_state["type"] == "done":
++        switch_id = prev_state["switch_id"]
++        setup_kernel = False
++        requested_mode = prev_state["current_mode"]
++
++    else:
++        return
++
++    set_logger_config("switch", switch_id)
++    logger = get_logger()
++
++    try:
++        logger.info("Running Wayland pre-start hook")
++        logger.info("Previous state was: %s", str(prev_state))
++        logger.info("Requested mode is: %s", requested_mode)
++
++        if requested_mode != "hybrid":
++            raise RuntimeError(
++                "Wayland startup currently supports hybrid mode only"
++            )
++
++        if setup_kernel:
++            config = load_config()
++            setup_kernel_state(config, prev_state, requested_mode)
++
++        state = {
++            "type": "done",
++            "switch_id": switch_id,
++            "current_mode": requested_mode,
++            "session_type": "wayland"
++        }
++
++        var.write_state(state)
++
++    except Exception:
++        logger.exception("Wayland pre-start hook failed")
++
++        state = {
++            "type": "pre_wayland_start_failed",
++            "switch_id": switch_id,
++            "requested_mode": requested_mode
++        }
++
++        var.write_state(state)
++        sys.exit(1)
++
++    else:
++        logger.info("Wayland pre-start hook completed")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/optimus_manager/sessions.py b/optimus_manager/sessions.py
+index 919acab..64ad899 100644
+--- a/optimus_manager/sessions.py
++++ b/optimus_manager/sessions.py
+@@ -7,6 +7,25 @@ class SessionsError(Exception):
+     pass
+ 
+ 
++def has_wayland_session(ignore_gdm=False):
++    """
++    Return True if an active Wayland desktop session exists.
++
++    By default, GDM greeter sessions are included so global GPU
++    switching is also blocked while a Wayland greeter is active.
++    """
++    for session in _get_sessions_list():
++        username = session[2]
++
++        if ignore_gdm and username == "gdm":
++            continue
++
++        if _get_session_type(session) == "wayland":
++            return True
++
++    return False
++
++
+ def logout_current_desktop_session():
+     logger = get_logger()
+     logger.info("Logging out")

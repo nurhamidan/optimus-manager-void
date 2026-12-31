@@ -1,0 +1,603 @@
+diff --git a/optimus_manager/checks.py b/optimus_manager/checks.py
+index e7d69d9..3bc5b7b 100644
+--- a/optimus_manager/checks.py
++++ b/optimus_manager/checks.py
+@@ -151,9 +151,45 @@ def get_current_display_manager():
+ 
+ 
+ def using_patched_GDM():
++    # Legacy Canonical/Ubuntu GDM Prime integration.
+     folder_path_1 = "/etc/gdm/Prime"
+     folder_path_2 = "/etc/gdm3/Prime"
+-    return os.path.isdir(folder_path_1) or os.path.isdir(folder_path_2)
++
++    if os.path.isdir(folder_path_1) or os.path.isdir(folder_path_2):
++        return True
++
++    # Void Linux GDM 48 integration uses PostSession/Default.
++    post_session_default = "/etc/gdm/PostSession/Default"
++    post_session_wrapper = (
++        "/usr/libexec/optimus-manager/gdm-post-session-wrapper"
++    )
++    post_session_helper = (
++        "/usr/libexec/optimus-manager/gdm-post-session"
++    )
++    post_session_backup = (
++        "/var/lib/optimus-manager/gdm/Default.original"
++    )
++    wrapper_marker = "# OPTIMUS_MANAGER_GDM_POSTSESSION_WRAPPER"
++
++    try:
++        with open(post_session_default, encoding="utf-8") as f:
++            has_wrapper_marker = any(
++                line.rstrip("\r\n") == wrapper_marker
++                for line in f
++            )
++    except OSError:
++        has_wrapper_marker = False
++
++    return (
++        has_wrapper_marker
++        and os.path.isfile(post_session_default)
++        and os.access(post_session_default, os.X_OK)
++        and os.path.isfile(post_session_wrapper)
++        and os.access(post_session_wrapper, os.X_OK)
++        and os.path.isfile(post_session_helper)
++        and os.access(post_session_helper, os.X_OK)
++        and os.path.isfile(post_session_backup)
++    )
+ 
+ 
+ def check_offloading_available():
+diff --git a/optimus_manager/client/client_checks.py b/optimus_manager/client/client_checks.py
+index 61115dd..94bf6a6 100644
+--- a/optimus_manager/client/client_checks.py
++++ b/optimus_manager/client/client_checks.py
+@@ -50,5 +50,5 @@ def _check_patched_GDM():
+         return
+ 
+     if dm_name == "gdm" and not checks.using_patched_GDM():
+-        print("Not properly installed: gdm-prime")
++        print("Not properly installed: GDM GPU-switch integration")
+         sys.exit(1)
+diff --git a/optimus_manager/client/error_reporting.py b/optimus_manager/client/error_reporting.py
+index ea4bdc0..3b159d7 100644
+--- a/optimus_manager/client/error_reporting.py
++++ b/optimus_manager/client/error_reporting.py
+@@ -1,4 +1,4 @@
+-from .. import envs
++from .. import envs, sessions
+ from ..checks import get_active_renderer, check_offloading_available, check_running_graphical_session, CheckError
+ 
+ 
+@@ -30,6 +30,11 @@ def report_errors(state):
+         print("Log at: %s/switch/switch-%s.log" % (envs.LOG_DIR_PATH, state["switch_id"]))
+         return True
+ 
++    elif state["type"] == "pre_gdm_start_failed":
++        print("GPU setup failed: GDM pre-start hook failed")
++        print("Log at: %s/switch/switch-%s.log" % (envs.LOG_DIR_PATH, state["switch_id"]))
++        return True
++
+     elif state["type"] == "pending_post_xorg_start":
+         print("GPU setup failed: Xorg post-start hook did not run")
+         print("Log at: %s/switch/switch-%s.log" % (envs.LOG_DIR_PATH, state["switch_id"]))
+@@ -56,8 +61,14 @@ def report_errors(state):
+         return True
+ 
+     elif state["type"] == "done":
+-        # The Xorg renderer checks do not describe a Wayland compositor.
+-        if state.get("session_type") == "wayland":
++        try:
++            session_type = sessions.get_active_desktop_session_type()
++
++        except sessions.SessionsError:
++            session_type = state.get("session_type")
++
++        # Renderer checks are meaningful only for an active X11 user session.
++        if session_type != "x11":
+             return False
+ 
+         if check_running_graphical_session():
+diff --git a/optimus_manager/hooks/post_gdm_xorg_start.py b/optimus_manager/hooks/post_gdm_xorg_start.py
+new file mode 100644
+index 0000000..84c0f89
+--- /dev/null
++++ b/optimus_manager/hooks/post_gdm_xorg_start.py
+@@ -0,0 +1,48 @@
++import logging
++import sys
++
++from .. import var
++from ..config import load_config
++from ..xorg import do_xsetup, set_DPI
++
++
++def main():
++    prev_state = var.load_state()
++
++    if prev_state is None or prev_state["type"] != "done":
++        return
++
++    switch_id = prev_state["switch_id"]
++    requested_mode = prev_state["current_mode"]
++
++    if requested_mode not in ("integrated", "nvidia", "hybrid"):
++        logging.error(
++            "Unsupported GPU mode in completed state: %s",
++            requested_mode
++        )
++        sys.exit(1)
++
++    logging.basicConfig(
++        level=logging.INFO,
++        format="[optimus-manager Xorg session] %(levelname)s: %(message)s",
++        stream=sys.stderr
++    )
++
++    try:
++        logging.info("Running GDM Xorg post-start hook")
++        logging.info("Switch ID: %s", switch_id)
++        logging.info("Current GPU mode: %s", requested_mode)
++
++        do_xsetup(requested_mode)
++        set_DPI(load_config())
++
++    except Exception:
++        logging.exception("GDM Xorg post-start hook failed")
++        sys.exit(1)
++
++    else:
++        logging.info("GDM Xorg post-start hook completed")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/optimus_manager/hooks/post_xorg_start.py b/optimus_manager/hooks/post_xorg_start.py
+index de76419..c349f53 100644
+--- a/optimus_manager/hooks/post_xorg_start.py
++++ b/optimus_manager/hooks/post_xorg_start.py
+@@ -1,4 +1,5 @@
+ import sys
++
+ from .. import var
+ from ..config import load_config
+ from ..log_utils import get_logger, set_logger_config
+@@ -8,40 +9,58 @@ from ..xorg import do_xsetup, set_DPI
+ def main():
+     prev_state = var.load_state()
+ 
+-    if prev_state is None or prev_state["type"] != "pending_post_xorg_start":
++    if prev_state is None:
++        return
++
++    if prev_state["type"] == "pending_post_xorg_start":
++        finalize_state = True
++        switch_id = prev_state["switch_id"]
++        requested_mode = prev_state["requested_mode"]
++
++    elif prev_state["type"] == "done":
++        # A new X server may start after a previous Wayland session.
++        # Reapply Xorg setup without changing the completed GPU state.
++        finalize_state = False
++        switch_id = prev_state["switch_id"]
++        requested_mode = prev_state["current_mode"]
++
++    else:
+         return
+ 
+-    switch_id = prev_state["switch_id"]
+     set_logger_config("switch", switch_id)
+     logger = get_logger()
+-    requested_mode = None
+ 
+     try:
+         logger.info("Running Xorg post-start hook")
+-        requested_mode = prev_state["requested_mode"]
++        logger.info("Previous state was: %s", str(prev_state))
++        logger.info("Requested mode is: %s", requested_mode)
++
+         do_xsetup(requested_mode)
+         config = load_config()
+         set_DPI(config)
+ 
+-        state = {
+-            "type": "done",
+-            "switch_id": switch_id,
+-            "current_mode": requested_mode
+-        }
++        if finalize_state:
++            state = {
++                "type": "done",
++                "switch_id": switch_id,
++                "current_mode": requested_mode
++            }
+ 
+-        var.write_state(state)
++            var.write_state(state)
+ 
+     # pylint: disable=W0703
+     except Exception:
+         logger.exception("Xorg post-start hook failed")
+ 
+-        state = {
+-            "type": "post_xorg_start_failed",
+-            "switch_id": switch_id,
+-            "requested_mode": requested_mode
+-        }
++        if finalize_state:
++            state = {
++                "type": "post_xorg_start_failed",
++                "switch_id": switch_id,
++                "requested_mode": requested_mode
++            }
++
++            var.write_state(state)
+ 
+-        var.write_state(state)
+         sys.exit(1)
+ 
+     else:
+diff --git a/optimus_manager/hooks/pre_gdm_start.py b/optimus_manager/hooks/pre_gdm_start.py
+new file mode 100644
+index 0000000..9d4485e
+--- /dev/null
++++ b/optimus_manager/hooks/pre_gdm_start.py
+@@ -0,0 +1,72 @@
++import sys
++
++from .. import var
++from ..config import load_config
++from ..kernel import setup_kernel_state
++from ..log_utils import get_logger, set_logger_config
++from ..xorg import cleanup_xorg_conf, configure_xorg
++
++
++def main():
++    prev_state = var.load_state()
++
++    if prev_state is None:
++        return
++
++    if prev_state["type"] != "pending_pre_xorg_start":
++        return
++
++    switch_id = var.make_switch_id()
++    requested_mode = prev_state["requested_mode"]
++
++    set_logger_config("switch", switch_id)
++    logger = get_logger()
++
++    try:
++        logger.info("Running GDM pre-start hook")
++        logger.info("Previous state was: %s", str(prev_state))
++        logger.info("Requested mode is: %s", requested_mode)
++
++        if requested_mode != "hybrid":
++            raise RuntimeError(
++                "GDM startup currently supports hybrid mode only"
++            )
++
++        config = load_config()
++
++        # Prepare the GPU before GDM starts.
++        setup_kernel_state(config, prev_state, requested_mode)
++
++        # Prepare Xorg for a possible XFCE X11 session.
++        # GNOME Wayland does not consume this configuration.
++        configure_xorg(config, requested_mode)
++
++        state = {
++            "type": "done",
++            "switch_id": switch_id,
++            "current_mode": requested_mode
++        }
++        var.write_state(state)
++
++    except Exception:
++        logger.exception("GDM pre-start hook failed")
++
++        try:
++            cleanup_xorg_conf()
++        except Exception:
++            logger.exception("Unable to clean up Xorg configuration")
++
++        state = {
++            "type": "pre_gdm_start_failed",
++            "switch_id": switch_id,
++            "requested_mode": requested_mode
++        }
++        var.write_state(state)
++        sys.exit(1)
++
++    else:
++        logger.info("GDM pre-start hook completed")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/optimus_manager/hooks/pre_suspend.py b/optimus_manager/hooks/pre_suspend.py
+index 14d0f91..ce00062 100644
+--- a/optimus_manager/hooks/pre_suspend.py
++++ b/optimus_manager/hooks/pre_suspend.py
+@@ -1,5 +1,5 @@
+ import sys
+-from .. import var
++from .. import sessions, var
+ from ..config import load_config
+ from ..kernel import get_available_modules, nvidia_power_up
+ from ..log_utils import get_logger, set_logger_config
+@@ -17,6 +17,23 @@ def main():
+     current_mode = prev_state["current_mode"]
+     session_type = prev_state.get("session_type")
+ 
++    try:
++        detected_session_type = sessions.get_active_desktop_session_type()
++
++        if detected_session_type is not None:
++            session_type = detected_session_type
++
++    except sessions.SessionsError as error:
++        logger.warning(
++            "Unable to detect the active desktop session: %s",
++            error
++        )
++
++    logger.info(
++        "Active desktop session type: %s",
++        session_type or "unknown"
++    )
++
+     try:
+         logger.info("Running pre-suspend hook")
+         logger.info("Previous state was: %s", str(prev_state))
+diff --git a/optimus_manager/hooks/pre_wayland_start.py b/optimus_manager/hooks/pre_wayland_start.py
+index 46f52aa..a7f9b45 100644
+--- a/optimus_manager/hooks/pre_wayland_start.py
++++ b/optimus_manager/hooks/pre_wayland_start.py
+@@ -1,70 +1,4 @@
+-import sys
+-
+-from .. import var
+-from ..config import load_config
+-from ..kernel import setup_kernel_state
+-from ..log_utils import get_logger, set_logger_config
+-
+-
+-def main():
+-    prev_state = var.load_state()
+-
+-    if prev_state is None:
+-        return
+-
+-    if prev_state["type"] == "pending_pre_xorg_start":
+-        switch_id = var.make_switch_id()
+-        setup_kernel = True
+-        requested_mode = prev_state["requested_mode"]
+-
+-    elif prev_state["type"] == "done":
+-        switch_id = prev_state["switch_id"]
+-        setup_kernel = False
+-        requested_mode = prev_state["current_mode"]
+-
+-    else:
+-        return
+-
+-    set_logger_config("switch", switch_id)
+-    logger = get_logger()
+-
+-    try:
+-        logger.info("Running Wayland pre-start hook")
+-        logger.info("Previous state was: %s", str(prev_state))
+-        logger.info("Requested mode is: %s", requested_mode)
+-
+-        if requested_mode != "hybrid":
+-            raise RuntimeError(
+-                "Wayland startup currently supports hybrid mode only"
+-            )
+-
+-        if setup_kernel:
+-            config = load_config()
+-            setup_kernel_state(config, prev_state, requested_mode)
+-
+-        state = {
+-            "type": "done",
+-            "switch_id": switch_id,
+-            "current_mode": requested_mode,
+-            "session_type": "wayland"
+-        }
+-
+-        var.write_state(state)
+-
+-    except Exception:
+-        logger.exception("Wayland pre-start hook failed")
+-
+-        state = {
+-            "type": "pre_wayland_start_failed",
+-            "switch_id": switch_id,
+-            "requested_mode": requested_mode
+-        }
+-
+-        var.write_state(state)
+-        sys.exit(1)
+-
+-    else:
+-        logger.info("Wayland pre-start hook completed")
++from .pre_gdm_start import main
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/optimus_manager/hooks/pre_xorg_start.py b/optimus_manager/hooks/pre_xorg_start.py
+index f678f3a..7d1ea01 100644
+--- a/optimus_manager/hooks/pre_xorg_start.py
++++ b/optimus_manager/hooks/pre_xorg_start.py
+@@ -1,52 +1,40 @@
+-import os
+ import sys
++
+ from .. import var
+ from ..config import load_config
+ from ..kernel import setup_kernel_state
+ from ..log_utils import get_logger, set_logger_config
+-from ..xorg import cleanup_xorg_conf, configure_xorg, is_xorg_running
++from ..xorg import cleanup_xorg_conf, configure_xorg
+ 
+ 
+ def main():
+     prev_state = var.load_state()
+ 
+-    if prev_state is None:
++    # Only process an actual GPU-switch request.
++    # Normal display-server shutdowns must leave a completed state untouched.
++    if prev_state is None or prev_state["type"] != "pending_pre_xorg_start":
+         return
+ 
+-    elif prev_state["type"] == "pending_pre_xorg_start":
+-        switch_id = var.make_switch_id()
+-        setup_kernel = True
+-        requested_mode = prev_state["requested_mode"]
+-
+-    elif prev_state["type"] == "done":
+-        switch_id = prev_state["switch_id"]
+-        setup_kernel = False
+-        requested_mode = prev_state["current_mode"]
+-
+-    else:
+-        return
++    switch_id = var.make_switch_id()
++    requested_mode = prev_state["requested_mode"]
+ 
+     set_logger_config("switch", switch_id)
+     logger = get_logger()
+ 
+     try:
+-        if os.environ.get("RUNNING_UNDER_GDM", False) and is_xorg_running():
+-            sys.exit(0)
+-
+         logger.info("Running Xorg pre-start hook")
+         logger.info("Previous state was: %s", str(prev_state))
+         logger.info("Requested mode is: %s", requested_mode)
+-        config = load_config()
+ 
+-        if setup_kernel:
+-            setup_kernel_state(config, prev_state, requested_mode)
++        config = load_config()
+ 
++        setup_kernel_state(config, prev_state, requested_mode)
+         configure_xorg(config, requested_mode)
+ 
+         state = {
+-            "type": "pending_post_xorg_start",
++            "type": "done",
+             "switch_id": switch_id,
+-            "requested_mode": requested_mode,
++            "current_mode": requested_mode,
+         }
+ 
+         var.write_state(state)
+@@ -59,7 +47,7 @@ def main():
+         state = {
+             "type": "pre_xorg_start_failed",
+             "switch_id": switch_id,
+-            "requested_mode": requested_mode
++            "requested_mode": requested_mode,
+         }
+ 
+         var.write_state(state)
+diff --git a/optimus_manager/sessions.py b/optimus_manager/sessions.py
+index 64ad899..e6ca6cc 100644
+--- a/optimus_manager/sessions.py
++++ b/optimus_manager/sessions.py
+@@ -26,6 +26,79 @@ def has_wayland_session(ignore_gdm=False):
+     return False
+ 
+ 
++def get_active_desktop_session_type(seat="seat0"):
++    """
++    Return the Type of the active user desktop session on the given seat.
++
++    Greeter sessions are deliberately excluded by checking Class=user.
++    Return None when no active X11 or Wayland user session exists.
++    """
++    try:
++        system_bus = dbus.SystemBus()
++        logind = system_bus.get_object(
++            "org.freedesktop.login1",
++            "/org/freedesktop/login1"
++        )
++        sessions_list = logind.ListSessions(
++            dbus_interface="org.freedesktop.login1.Manager"
++        )
++
++    except dbus.exceptions.DBusException as error:
++        raise SessionsError(
++            "Unable to retrieve the elogind session list"
++        ) from error
++
++    active_session_types = []
++
++    for session in sessions_list:
++        if str(session[3]) != seat:
++            continue
++
++        try:
++            session_object = system_bus.get_object(
++                "org.freedesktop.login1",
++                session[4]
++            )
++            properties = dbus.Interface(
++                session_object,
++                "org.freedesktop.DBus.Properties"
++            )
++
++            session_class = properties.Get(
++                "org.freedesktop.login1.Session",
++                "Class"
++            )
++            active = properties.Get(
++                "org.freedesktop.login1.Session",
++                "Active"
++            )
++
++            if str(session_class) != "user" or not bool(active):
++                continue
++
++            session_type = str(properties.Get(
++                "org.freedesktop.login1.Session",
++                "Type"
++            ))
++
++        except dbus.exceptions.DBusException:
++            # A session may disappear while the list is being inspected.
++            continue
++
++        if session_type in ("x11", "wayland"):
++            active_session_types.append(session_type)
++
++    unique_types = set(active_session_types)
++
++    if len(unique_types) > 1:
++        raise SessionsError(
++            "Multiple active desktop session types found on seat %s: %s"
++            % (seat, ", ".join(sorted(unique_types)))
++        )
++
++    return next(iter(unique_types), None)
++
++
+ def logout_current_desktop_session():
+     logger = get_logger()
+     logger.info("Logging out")
+diff --git a/optimus_manager/var.py b/optimus_manager/var.py
+index a007988..38aa4d7 100644
+--- a/optimus_manager/var.py
++++ b/optimus_manager/var.py
+@@ -132,7 +132,7 @@ def write_state(state):
+         json.dump(state, writefile)
+ 
+     try:
+-        os.chmod(filepath, mode=0o666)
++        os.chmod(filepath, mode=0o644)
+ 
+     except PermissionError:
+         pass

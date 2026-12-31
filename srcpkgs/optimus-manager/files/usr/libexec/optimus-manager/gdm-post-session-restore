@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(pwd -P)
+[ "$ROOT" = "/" ] && ROOT=""
+
+DEFAULT="$ROOT/etc/gdm/PostSession/Default"
+STATE_DIR="$ROOT/var/lib/optimus-manager/gdm"
+BACKUP="$STATE_DIR/Default.original"
+WRAPPER="$ROOT/usr/libexec/optimus-manager/gdm-post-session-wrapper"
+
+# Do not overwrite a file that was changed by GDM or an administrator.
+if [ -L "$DEFAULT" ]; then
+    echo "GDM PostSession/Default is a symlink; leaving backup untouched." >&2
+    exit 0
+fi
+
+if [ -f "$DEFAULT" ] && cmp -s "$DEFAULT" "$WRAPPER"; then
+    [ -f "$BACKUP" ] || {
+        echo "Cannot restore GDM PostSession: original backup is missing." >&2
+        exit 1
+    }
+
+    tmp="$DEFAULT.restore.$$"
+    trap 'rm -f "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+
+    cp -p "$BACKUP" "$tmp"
+    chown root:root "$tmp"
+    mv -f "$tmp" "$DEFAULT"
+
+    rm -f "$BACKUP"
+    rmdir "$STATE_DIR" 2>/dev/null || :
+
+    trap - EXIT
+fi
+
+# If Default is no longer our exact wrapper, preserve the backup.
+exit 0

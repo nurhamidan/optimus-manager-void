@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=XFCE on X11
+Comment=XFCE desktop session using X11
+Exec=/usr/libexec/optimus-manager/gdm-xfce-session
+TryExec=/usr/libexec/optimus-manager/gdm-xfce-session
+Type=Application
+DesktopNames=XFCE

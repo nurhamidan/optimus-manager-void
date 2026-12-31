@@ -1,0 +1,53 @@
+#!/bin/sh
+exec 2>&1
+
+sv check dbus >/dev/null || exit 1
+
+if [ ! -e /var/service/gdm ]; then
+    echo "gdm-optimus-manager: service must be activated as /var/service/gdm" >&2
+    exit 1
+fi
+
+if [ -e /var/service/lightdm ] || [ -e /var/service/sddm ]; then
+    echo "gdm-optimus-manager: another display manager is enabled; refusing startup" >&2
+    exit 1
+fi
+
+if ! sv -w 60 start optimus-manager >/dev/null; then
+    echo "gdm-optimus-manager: optimus-manager did not become ready within 60 seconds" >&2
+    exit 1
+fi
+
+/usr/bin/python3 - <<'PY_STATE' || {
+import json
+import sys
+
+path = "/var/lib/optimus-manager/tmp/state.json"
+
+try:
+    with open(path, "r") as stream:
+        state = json.load(stream)
+except (OSError, ValueError):
+    sys.exit(1)
+
+if state.get("type") != "done":
+    sys.exit(1)
+
+if state.get("current_mode") != "hybrid":
+    sys.exit(1)
+PY_STATE
+    echo "gdm-optimus-manager: hybrid GPU initialization did not complete" >&2
+    exit 1
+}
+
+# Put the Optimus Manager session overlay before the system session entries.
+if [ -n "${XDG_DATA_DIRS:-}" ]; then
+    XDG_DATA_DIRS="/usr/share/optimus-manager/gdm:${XDG_DATA_DIRS}"
+else
+    XDG_DATA_DIRS="/usr/share/optimus-manager/gdm:/usr/local/share:/usr/share"
+fi
+export XDG_DATA_DIRS
+
+install -d -m0711 -o root -g gdm /run/gdm || exit 1
+
+exec gdm

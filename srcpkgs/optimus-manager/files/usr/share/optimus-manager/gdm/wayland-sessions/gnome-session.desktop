@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=GNOME on Wayland
+Comment=GNOME desktop session using Wayland
+Exec=/usr/libexec/optimus-manager/gnome-wayland-session
+TryExec=/usr/libexec/optimus-manager/gnome-wayland-session
+Type=Application
+DesktopNames=GNOME
+X-GDM-SessionRegisters=true
+X-GDM-CanRunHeadless=true

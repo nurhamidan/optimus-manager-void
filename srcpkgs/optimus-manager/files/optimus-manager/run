@@ -1,7 +1,32 @@
 #!/bin/sh
 exec 2>&1
 
+dm=
+dm_count=0
+
+for candidate in gdm lightdm sddm; do
+    if [ -e "/var/service/$candidate" ]; then
+        dm=$candidate
+        dm_count=$((dm_count + 1))
+    fi
+done
+
+if [ "$dm_count" -ne 1 ]; then
+    echo "optimus-manager: expected exactly one active display manager; found $dm_count" >&2
+    exit 1
+fi
+
 /usr/bin/python3 -u -m optimus_manager.hooks.pre_daemon_start || exit 1
-/usr/bin/python3 -u -m optimus_manager.hooks.pre_xorg_start || exit 1
+
+case "$dm" in
+    gdm)
+        hook=pre_gdm_start
+        ;;
+    lightdm|sddm)
+        hook=pre_xorg_start
+        ;;
+esac
+
+/usr/bin/python3 -u -m "optimus_manager.hooks.$hook" || exit 1
 
 exec /usr/bin/python3 -u -m optimus_manager.daemon

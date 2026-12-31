@@ -1,47 +1,54 @@
 #!/bin/sh
 
-kwinDrmDevices() {
-    om_nv_devices=
-    om_other_devices=
+# NVIDIA PRIME offload should be applied per application,
+# not globally to every process in a Wayland session.
+#
+# GNOME uses switcheroo-control for discrete GPU application launches.
+# KWIN_DRM_DEVICES is specific to KDE Plasma / KWin.
 
-    for om_card in /dev/dri/card*; do
-        [ -e "$om_card" ] || continue
+case "${XDG_CURRENT_DESKTOP:-}" in
+    *KDE*)
+        if [ "${XDG_SESSION_TYPE:-}" = "wayland" ] &&
+           [ -d "/sys/module/nvidia" ]; then
 
-        om_driver=$(readlink "/sys/class/drm/${om_card##*/}/device/driver" 2>/dev/null)
+            kwinDrmDevices() {
+                om_nv_devices=
+                om_other_devices=
 
-        case "$om_driver" in
-            */nvidia)
-                if [ -n "$om_nv_devices" ]; then
-                    om_nv_devices="${om_nv_devices}:$om_card"
+                for om_card in /dev/dri/card*; do
+                    [ -e "$om_card" ] || continue
+
+                    om_driver=$(readlink "/sys/class/drm/${om_card##*/}/device/driver" 2>/dev/null)
+
+                    case "$om_driver" in
+                        */nvidia)
+                            if [ -n "$om_nv_devices" ]; then
+                                om_nv_devices="${om_nv_devices}:$om_card"
+                            else
+                                om_nv_devices=$om_card
+                            fi
+                            ;;
+                        *)
+                            if [ -n "$om_other_devices" ]; then
+                                om_other_devices="${om_other_devices}:$om_card"
+                            else
+                                om_other_devices=$om_card
+                            fi
+                            ;;
+                    esac
+                done
+
+                if [ -n "$om_nv_devices" ] && [ -n "$om_other_devices" ]; then
+                    printf '%s:%s' "$om_nv_devices" "$om_other_devices"
                 else
-                    om_nv_devices=$om_card
+                    printf '%s%s' "$om_nv_devices" "$om_other_devices"
                 fi
-                ;;
-            *)
-                if [ -n "$om_other_devices" ]; then
-                    om_other_devices="${om_other_devices}:$om_card"
-                else
-                    om_other_devices=$om_card
-                fi
-                ;;
-        esac
-    done
 
-    if [ -n "$om_nv_devices" ] && [ -n "$om_other_devices" ]; then
-        printf '%s:%s' "$om_nv_devices" "$om_other_devices"
-    else
-        printf '%s%s' "$om_nv_devices" "$om_other_devices"
-    fi
+                unset om_card om_driver om_nv_devices om_other_devices
+            }
 
-    unset om_card om_driver om_nv_devices om_other_devices
-}
-
-if [ "${XDG_SESSION_TYPE}" = "wayland" ] && [ -d "/sys/module/nvidia" ]; then
-    export __NV_PRIME_RENDER_OFFLOAD=1
-    export __GLX_VENDOR_LIBRARY_NAME="nvidia"
-    export __VK_LAYER_NV_optimus="NVIDIA_only"
-    export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/nvidia_icd.json"
-    export KWIN_DRM_DEVICES="$(kwinDrmDevices)"
-fi
-
-unset -f kwinDrmDevices
+            export KWIN_DRM_DEVICES="$(kwinDrmDevices)"
+            unset -f kwinDrmDevices
+        fi
+        ;;
+esac

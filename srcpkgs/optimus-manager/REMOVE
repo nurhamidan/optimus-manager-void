@@ -1,0 +1,9 @@
+case "${ACTION}" in
+pre)
+    # Preserve the GDM wrapper and backup during package upgrades.
+    if [ "${UPDATE}" = "no" ] &&
+       [ -x ./usr/libexec/optimus-manager/gdm-post-session-restore ]; then
+        ./usr/libexec/optimus-manager/gdm-post-session-restore || exit 1
+    fi
+    ;;
+esac
